@@ -1,4 +1,3 @@
-
 import re
 import json
 import hashlib
@@ -18,7 +17,6 @@ import os
 import yaml
 import requests
 from pathlib import Path
-from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 from collections import defaultdict, deque, OrderedDict
 from typing import Dict, List, Tuple, Set, Optional, Any, Callable, Union
@@ -44,45 +42,36 @@ import xml.etree.ElementTree as ET
 import csv
 import statistics
 import math
+from urllib.parse import urlparse, parse_qs
 
-# ========== 配置系统 ==========
 class ThreatLevel(IntEnum):
-    """威胁级别枚举 - 从低危到高危"""
-    INFO = 0        # 信息性记录
-    LOW = 1         # 低危 - 可疑行为
-    MEDIUM = 2      # 中危 - 攻击尝试
-    HIGH = 3        # 高危 - 严重攻击
-    CRITICAL = 4    # 严重 - 危险攻击
-    EMERGENCY = 5   # 紧急 - 系统级攻击
+    INFO = 0
+    LOW = 1
+    MEDIUM = 2
+    HIGH = 3
+    CRITICAL = 4
+    EMERGENCY = 5
 
 @dataclass
 class WAFConfig:
-    """WAF配置类"""
-    # 基本配置
     waf_name: str = "EnterpriseWAF"
     waf_version: str = "2.0.0"
-    waf_mode: str = "reverse_proxy"  # reverse_proxy, api_gateway, middleware
-    
-    # IP封禁配置
+    waf_mode: str = "reverse_proxy"
     ip_ban_enabled: bool = True
     auto_ban_enabled: bool = True
     ban_duration: Dict[int, int] = field(default_factory=lambda: {
-        ThreatLevel.LOW: 300,        # 5分钟
-        ThreatLevel.MEDIUM: 1800,    # 30分钟
-        ThreatLevel.HIGH: 7200,      # 2小时
-        ThreatLevel.CRITICAL: 86400,  # 24小时
-        ThreatLevel.EMERGENCY: 2592000  # 30天
+        ThreatLevel.LOW: 300,
+        ThreatLevel.MEDIUM: 1800,
+        ThreatLevel.HIGH: 7200,
+        ThreatLevel.CRITICAL: 86400,
+        ThreatLevel.EMERGENCY: 2592000
     })
     max_violations_before_ban: int = 3
     threat_score_threshold: float = 0.7
-    
-    # 速率限制
     rate_limit_enabled: bool = True
     max_requests_per_minute: int = 300
     max_requests_per_hour: int = 5000
     max_requests_per_day: int = 50000
-    
-    # 检测灵敏度 (1-5, 5为最严格)
     detection_sensitivity: Dict[str, int] = field(default_factory=lambda: {
         "sql_injection": 5,
         "xss": 5,
@@ -92,7 +81,6 @@ class WAFConfig:
         "xxe": 4,
         "ssrf": 4,
         "csrf": 3,
-        "idor": 3,
         "idor": 3,
         "auth_bypass": 5,
         "deserialization": 5,
@@ -111,17 +99,13 @@ class WAFConfig:
         "data_exfiltration": 4,
         "crypto_attack": 5
     })
-    
-    # 高级功能
     enable_ml_detection: bool = True
     enable_behavior_analysis: bool = True
     enable_session_protection: bool = True
     enable_zero_day_protection: bool = True
     enable_threat_intelligence: bool = True
     enable_geo_blocking: bool = False
-    
-    # 部署配置
-    deployment_mode: str = "standalone"  # standalone, docker, kubernetes, cloud
+    deployment_mode: str = "standalone"
     server_host: str = "0.0.0.0"
     server_port: int = 8080
     backend_host: str = "localhost"
@@ -129,46 +113,35 @@ class WAFConfig:
     ssl_enabled: bool = False
     ssl_cert: Optional[str] = None
     ssl_key: Optional[str] = None
-    
-    # 日志记录
     enable_detailed_logging: bool = True
     log_all_requests: bool = False
     log_file: str = "waf.log"
-    log_rotation: str = "daily"  # daily, weekly, monthly
+    log_rotation: str = "daily"
     log_retention_days: int = 30
-    
-    # 告警配置
     enable_email_alerts: bool = False
     enable_sms_alerts: bool = False
     enable_webhook_alerts: bool = True
     alert_threshold: ThreatLevel = ThreatLevel.HIGH
-    
-    # 性能优化
     worker_threads: int = 4
     cache_enabled: bool = True
     cache_size: int = 10000
     compression_enabled: bool = True
-    
+
     def to_dict(self) -> Dict:
-        """转换为字典"""
         return asdict(self)
     
     def save(self, filepath: str):
-        """保存配置到文件"""
         with open(filepath, 'w') as f:
             yaml.dump(self.to_dict(), f)
     
     @classmethod
     def load(cls, filepath: str) -> 'WAFConfig':
-        """从文件加载配置"""
         with open(filepath, 'r') as f:
             data = yaml.safe_load(f)
         return cls(**data)
 
-# ========== 威胁模型 ==========
 @dataclass
 class ThreatSignature:
-    """威胁签名"""
     id: str
     name: str
     description: str
@@ -184,7 +157,6 @@ class ThreatSignature:
     created_at: datetime = field(default_factory=datetime.now)
     
     def match(self, input_str: str) -> Optional[Dict]:
-        """检查输入是否匹配此签名"""
         match = self.regex.search(input_str)
         if match:
             return {
@@ -197,33 +169,25 @@ class ThreatSignature:
             }
         return None
 
-# ========== 日志系统 ==========
 class WAFLogger:
-    """企业级WAF日志系统"""
-    
     def __init__(self, config: WAFConfig):
         self.config = config
         self.logger = logging.getLogger("EnterpriseWAF")
         self.logger.setLevel(logging.DEBUG)
         
-        # 避免重复添加处理器
         if not self.logger.handlers:
-            # 文件处理器
             file_handler = logging.FileHandler(config.log_file)
             file_handler.setLevel(logging.DEBUG)
             
-            # 控制台处理器
             console_handler = logging.StreamHandler()
             console_handler.setLevel(logging.INFO)
             
-            # 详细格式
             detailed_formatter = logging.Formatter(
                 '%(asctime)s.%(msecs)03d | %(levelname)8s | %(name)s | '
                 'PID:%(process)d | TID:%(thread)d | %(filename)s:%(lineno)d | %(message)s',
                 datefmt='%Y-%m-%d %H:%M:%S'
             )
             
-            # 简单格式
             simple_formatter = logging.Formatter(
                 '%(asctime)s | %(levelname)8s | %(message)s',
                 datefmt='%Y-%m-%d %H:%M:%S'
@@ -235,14 +199,12 @@ class WAFLogger:
             self.logger.addHandler(file_handler)
             self.logger.addHandler(console_handler)
         
-        # 审计日志
         self.audit_logger = logging.getLogger("WAF_Audit")
         audit_handler = logging.FileHandler("waf_audit.log")
         audit_handler.setFormatter(detailed_formatter)
         self.audit_logger.addHandler(audit_handler)
         self.audit_logger.setLevel(logging.INFO)
         
-        # 统计信息
         self.stats = {
             'total_requests': 0,
             'blocked_requests': 0,
@@ -253,7 +215,6 @@ class WAFLogger:
     
     def log_request(self, ip: str, method: str, url: str, status: int, 
                    user_agent: str = "", response_time: float = 0.0):
-        """记录请求日志"""
         if self.config.log_all_requests:
             self.audit_logger.info(
                 f"REQ | {ip} | {method} {url} | Status:{status} | "
@@ -262,7 +223,6 @@ class WAFLogger:
         self.stats['total_requests'] += 1
     
     def log_threat(self, threat_data: Dict):
-        """记录威胁日志"""
         level_name = threat_data.get('level', 'UNKNOWN')
         category = threat_data.get('category', 'UNKNOWN')
         ip = threat_data.get('ip', 'UNKNOWN')
@@ -275,7 +235,6 @@ class WAFLogger:
         
         self.stats['threats_detected'][category] += 1
         
-        # 如果威胁等级高，额外记录到审计日志
         if threat_data.get('level_value', 0) >= ThreatLevel.HIGH:
             self.audit_logger.error(
                 f"HIGH_THREAT | IP:{ip} | {category}:{signature} | "
@@ -284,7 +243,6 @@ class WAFLogger:
             )
     
     def log_ip_block(self, ip: str, reason: str, duration: int, threat_level: ThreatLevel):
-        """记录IP封禁"""
         self.logger.error(
             f"IP_BLOCKED | {ip} | Reason:{reason} | "
             f"Duration:{duration}s | Level:{threat_level.name}"
@@ -292,42 +250,32 @@ class WAFLogger:
         self.stats['ips_blocked'] += 1
         self.stats['blocked_requests'] += 1
         
-        # 发送告警
         if threat_level >= self.config.alert_threshold:
             self._send_alert(f"IP {ip} blocked: {reason}")
     
     def _send_alert(self, message: str):
-        """发送告警"""
-        # 这里可以集成邮件、短信、Webhook等告警方式
         self.logger.critical(f"ALERT: {message}")
     
     def get_stats(self) -> Dict:
-        """获取统计信息"""
         uptime = datetime.now() - self.stats['start_time']
         self.stats['uptime'] = str(uptime)
         return self.stats.copy()
 
-# ========== IP管理系统 ==========
 class IPManager:
-    """IP地址管理系统"""
-    
     def __init__(self, config: WAFConfig):
         self.config = config
-        self.banned_ips: Dict[str, Dict] = {}  # ip -> {until: timestamp, reason: str, level: ThreatLevel}
-        self.suspicious_ips: Dict[str, Dict] = {}  # ip -> {count: int, first_seen: datetime, last_seen: datetime}
+        self.banned_ips: Dict[str, Dict] = {}
+        self.suspicious_ips: Dict[str, Dict] = {}
         self.whitelist: Set[str] = set()
         self.blacklist: Set[str] = set()
-        self.geo_blocks: Set[str] = set()  # 国家代码
+        self.geo_blocks: Set[str] = set()
         
-        # 加载持久化数据
         self._load_data()
         
-        # 启动清理线程
         self.cleanup_thread = threading.Thread(target=self._cleanup_loop, daemon=True)
         self.cleanup_thread.start()
     
     def _load_data(self):
-        """加载持久化数据"""
         try:
             if os.path.exists("ip_data.pkl"):
                 with open("ip_data.pkl", "rb") as f:
@@ -339,7 +287,6 @@ class IPManager:
             print(f"加载IP数据失败: {e}")
     
     def _save_data(self):
-        """保存数据到文件"""
         try:
             data = {
                 'banned_ips': self.banned_ips,
@@ -352,28 +299,22 @@ class IPManager:
             print(f"保存IP数据失败: {e}")
     
     def is_ip_banned(self, ip: str) -> bool:
-        """检查IP是否被封禁"""
-        # 检查白名单
         if ip in self.whitelist:
             return False
         
-        # 检查手动黑名单
         if ip in self.blacklist:
             return True
         
-        # 检查自动封禁
         if ip in self.banned_ips:
             ban_info = self.banned_ips[ip]
             if time.time() < ban_info['until']:
                 return True
             else:
-                # 封禁过期，移除
                 del self.banned_ips[ip]
                 return False
         return False
     
     def ban_ip(self, ip: str, reason: str, threat_level: ThreatLevel, duration: Optional[int] = None):
-        """封禁IP地址"""
         if not self.config.ip_ban_enabled or not self.config.auto_ban_enabled:
             return False
         
@@ -392,20 +333,16 @@ class IPManager:
             'timestamp': time.time()
         }
         
-        # 保存数据
         self._save_data()
         return True
     
     def add_to_whitelist(self, ip: str):
-        """添加到白名单"""
         self.whitelist.add(ip)
-        # 如果IP被封禁，解除封禁
         if ip in self.banned_ips:
             del self.banned_ips[ip]
         self._save_data()
     
     def add_to_blacklist(self, ip: str):
-        """添加到黑名单（永久封禁）"""
         self.blacklist.add(ip)
         self.banned_ips[ip] = {
             'until': float('inf'),
@@ -416,7 +353,6 @@ class IPManager:
         self._save_data()
     
     def record_suspicious_activity(self, ip: str, threat_level: ThreatLevel):
-        """记录可疑活动"""
         if ip not in self.suspicious_ips:
             self.suspicious_ips[ip] = {
                 'count': 0,
@@ -431,14 +367,12 @@ class IPManager:
         if threat_level > self.suspicious_ips[ip]['max_level']:
             self.suspicious_ips[ip]['max_level'] = threat_level
         
-        # 如果达到阈值，自动封禁
         if self.suspicious_ips[ip]['count'] >= self.config.max_violations_before_ban:
             level = self.suspicious_ips[ip]['max_level']
             self.ban_ip(ip, f"Multiple violations ({self.suspicious_ips[ip]['count']})", level)
             del self.suspicious_ips[ip]
     
     def get_ip_info(self, ip: str) -> Dict:
-        """获取IP信息"""
         info = {
             'ip': ip,
             'is_banned': self.is_ip_banned(ip),
@@ -461,46 +395,35 @@ class IPManager:
         return info
     
     def _cleanup_loop(self):
-        """清理过期数据的循环"""
         while True:
-            time.sleep(300)  # 5分钟清理一次
+            time.sleep(300)
             now = time.time()
             
-            # 清理过期的封禁
             expired = [ip for ip, info in self.banned_ips.items() 
                       if info['until'] < now and info['until'] != float('inf')]
             for ip in expired:
                 del self.banned_ips[ip]
             
-            # 清理旧的可疑记录（24小时前的）
             expired_sus = [ip for ip, info in self.suspicious_ips.items() 
                           if now - info['last_seen'] > 86400]
             for ip in expired_sus:
                 del self.suspicious_ips[ip]
             
-            # 定期保存
             self._save_data()
 
-# ========== 威胁检测引擎 ==========
 class ThreatDetector:
-    """多层威胁检测引擎"""
-    
     def __init__(self, config: WAFConfig):
         self.config = config
         self.signatures: Dict[str, ThreatSignature] = {}
         self.ml_model = None
         self.behavior_profiles = defaultdict(dict)
         
-        # 加载所有威胁签名
         self._load_signatures()
         
-        # 初始化机器学习模型
         if config.enable_ml_detection:
             self._init_ml_model()
     
     def _load_signatures(self):
-        """加载威胁签名库"""
-        # SQL注入签名
         sql_patterns = [
             ("SQL001", "Basic SQL Injection", r"(\'|\")(\s*)(\b)(SELECT|INSERT|UPDATE|DELETE|DROP|UNION|EXEC|ALTER|CREATE|TRUNCATE)(\b)", ThreatLevel.HIGH, "sql_injection"),
             ("SQL002", "SQL Comment Bypass", r"--(\s|$)|/\*.*?\*/", ThreatLevel.MEDIUM, "sql_injection"),
@@ -512,7 +435,6 @@ class ThreatDetector:
             ("SQL008", "Boolean-based SQLi", r"\d\s*=\s*\d|\'\s*=\s*\'", ThreatLevel.MEDIUM, "sql_injection"),
         ]
         
-        # XSS签名
         xss_patterns = [
             ("XSS001", "Script Tag Injection", r"<script[^>]*>.*?</script>", ThreatLevel.HIGH, "xss"),
             ("XSS002", "JavaScript Protocol", r"javascript:", ThreatLevel.HIGH, "xss"),
@@ -524,7 +446,6 @@ class ThreatDetector:
             ("XSS008", "Data URI", r"data:text/html|data:image/svg\+xml", ThreatLevel.MEDIUM, "xss"),
         ]
         
-        # 命令注入签名
         cmd_patterns = [
             ("CMD001", "System Commands", r"(\b)(ping|nc|netcat|wget|curl|bash|sh|cmd|powershell|python|perl|php|ruby|java)(\b|\s)", ThreatLevel.CRITICAL, "command_injection"),
             ("CMD002", "Pipe Character", r"(\||\;|\&|\`|\>\>?|\<\<?)", ThreatLevel.HIGH, "command_injection"),
@@ -533,7 +454,6 @@ class ThreatDetector:
             ("CMD005", "Environment Variables", r"\$\w+", ThreatLevel.MEDIUM, "command_injection"),
         ]
         
-        # 路径遍历签名
         path_patterns = [
             ("PATH001", "Directory Traversal", r"\.\./(\.\./)*|\.\.\\", ThreatLevel.HIGH, "path_traversal"),
             ("PATH002", "Sensitive Files", r"etc/passwd|boot\.ini|win\.ini|\.htpasswd|\.htaccess", ThreatLevel.CRITICAL, "path_traversal"),
@@ -541,46 +461,39 @@ class ThreatDetector:
             ("PATH004", "Null Byte", r"%00|\x00", ThreatLevel.HIGH, "path_traversal"),
         ]
         
-        # 文件包含签名
         file_patterns = [
             ("FILE001", "File Inclusion", r"(include|require|include_once|require_once)[\s\(]+[\"']?[^\"']*\.(php|inc|txt)", ThreatLevel.HIGH, "file_inclusion"),
             ("FILE002", "RFI/LFI", r"(php://|zip://|data://|expect://|input://|glob://)", ThreatLevel.CRITICAL, "file_inclusion"),
             ("FILE003", "File Upload Bypass", r"\.(php|jsp|asp|aspx|exe|bat|sh|pl|py|cgi|dll|so)(\.|$|\?|#)", ThreatLevel.HIGH, "file_inclusion"),
         ]
         
-        # XXE签名
         xxe_patterns = [
             ("XXE001", "XML External Entity", r"<!ENTITY|SYSTEM|PUBLIC", ThreatLevel.CRITICAL, "xxe"),
             ("XXE002", "XXE Payload", r"%[a-zA-Z0-9]{2,4};", ThreatLevel.HIGH, "xxe"),
         ]
         
-        # SSRF签名
         ssrf_patterns = [
             ("SSRF001", "Internal IP", r"(127\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.)", ThreatLevel.HIGH, "ssrf"),
             ("SSRF002", "Localhost", r"localhost|0\.0\.0\.0|\[::\]", ThreatLevel.MEDIUM, "ssrf"),
             ("SSRF003", "URL Schemes", r"(file|gopher|dict|ftp)://", ThreatLevel.HIGH, "ssrf"),
         ]
         
-        # 反序列化签名
         deserialize_patterns = [
             ("DESER001", "PHP Deserialization", r"(O:|C:|a:|s:|i:|d:|b:)[0-9]+:", ThreatLevel.CRITICAL, "deserialization"),
             ("DESER002", "Java Deserialization", r"(rO0|ac ed|fe ff|ff fe)", ThreatLevel.CRITICAL, "deserialization"),
             ("DESER003", "Python Pickle", r"(c__builtin__\n|S'|dp\d)", ThreatLevel.CRITICAL, "deserialization"),
         ]
         
-        # NoSQL注入签名
         nosql_patterns = [
             ("NOSQL001", "MongoDB Injection", r"\$where|\$ne|\$gt|\$lt|\$in|\$nin", ThreatLevel.HIGH, "nosql_injection"),
             ("NOSQL002", "JSON Injection", r"\$\w+", ThreatLevel.MEDIUM, "nosql_injection"),
         ]
         
-        # 模板注入签名
         ssti_patterns = [
             ("SSTI001", "Template Injection", r"\{\{.*\}\}|\{%.*%\}|\[\[.*\]\]", ThreatLevel.HIGH, "ssti"),
             ("SSTI002", "Jinja2 SSTI", r"__class__|__mro__|__subclasses__", ThreatLevel.CRITICAL, "ssti"),
         ]
         
-        # 将所有模式合并
         all_patterns = (sql_patterns + xss_patterns + cmd_patterns + 
                         path_patterns + file_patterns + xxe_patterns +
                         ssrf_patterns + deserialize_patterns + nosql_patterns +
@@ -604,16 +517,11 @@ class ThreatDetector:
                 print(f"编译正则表达式失败 {pattern_id}: {e}")
     
     def _init_ml_model(self):
-        """初始化机器学习模型（简化版）"""
-        # 在实际部署中，这里应该加载训练好的模型
-        # 这里只是一个占位符
         self.ml_model = {"loaded": True}
     
     def detect_sql_injection(self, input_str: str, sensitivity: int = 5) -> List[Dict]:
-        """深度SQL注入检测"""
         threats = []
         
-        # 1. 关键字检测
         sql_keywords = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'DROP', 
                        'UNION', 'EXEC', 'ALTER', 'CREATE', 'TRUNCATE',
                        'GRANT', 'REVOKE', 'MERGE', 'CALL', 'EXECUTE',
@@ -629,7 +537,6 @@ class ThreatDetector:
                     'detail': f'检测到SQL关键字: {keyword}'
                 })
         
-        # 2. 永真条件检测
         if re.search(r'\d\s*=\s*\d', input_str) or re.search(r'\'\s*=\s*\'' , input_str):
             threats.append({
                 'signature': 'SQL_ALWAYS_TRUE',
@@ -639,7 +546,6 @@ class ThreatDetector:
                 'detail': '检测到永真条件'
             })
         
-        # 3. 注释符检测
         if '--' in input_str or '/*' in input_str or '#' in input_str:
             threats.append({
                 'signature': 'SQL_COMMENT',
@@ -649,7 +555,6 @@ class ThreatDetector:
                 'detail': '检测到SQL注释符'
             })
         
-        # 4. 联合查询检测
         if re.search(r'UNION\s+(ALL\s+)?SELECT', input_str, re.IGNORECASE):
             threats.append({
                 'signature': 'SQL_UNION_SELECT',
@@ -662,10 +567,8 @@ class ThreatDetector:
         return threats
     
     def detect_xss(self, input_str: str, sensitivity: int = 5) -> List[Dict]:
-        """深度XSS检测"""
         threats = []
         
-        # 1. 脚本标签检测
         if re.search(r'<script[^>]*>', input_str, re.IGNORECASE):
             threats.append({
                 'signature': 'XSS_SCRIPT_TAG',
@@ -675,7 +578,6 @@ class ThreatDetector:
                 'detail': '检测到<script>标签'
             })
         
-        # 2. 事件处理器检测
         event_handlers = ['onload', 'onerror', 'onclick', 'onmouse', 'onkey',
                          'onfocus', 'onblur', 'onsubmit', 'onchange', 'oninput']
         for handler in event_handlers:
@@ -688,7 +590,6 @@ class ThreatDetector:
                     'detail': f'检测到事件处理器: {handler}'
                 })
         
-        # 3. JavaScript协议检测
         if 'javascript:' in input_str.lower():
             threats.append({
                 'signature': 'XSS_JAVASCRIPT_PROTOCOL',
@@ -698,7 +599,6 @@ class ThreatDetector:
                 'detail': '检测到javascript:协议'
             })
         
-        # 4. 编码绕过检测
         encoded_patterns = [
             (r'&#[xX]?[0-9a-fA-F]+;', 'HTML实体编码'),
             (r'%3C|%3E|%22|%27|%28|%29', 'URL编码'),
@@ -718,10 +618,8 @@ class ThreatDetector:
         return threats
     
     def detect_command_injection(self, input_str: str, sensitivity: int = 5) -> List[Dict]:
-        """命令注入检测"""
         threats = []
         
-        # 1. 系统命令检测
         system_commands = ['ping', 'nc', 'netcat', 'wget', 'curl', 'bash',
                           'sh', 'cmd', 'powershell', 'python', 'perl',
                           'php', 'ruby', 'java', 'whoami', 'ls', 'dir',
@@ -737,7 +635,6 @@ class ThreatDetector:
                     'detail': f'检测到系统命令: {cmd}'
                 })
         
-        # 2. 命令分隔符检测
         separators = [';', '|', '&', '`', '&&', '||', '\n', '\r\n']
         for sep in separators:
             if sep in input_str:
@@ -749,7 +646,6 @@ class ThreatDetector:
                     'detail': f'检测到命令分隔符: {repr(sep)}'
                 })
         
-        # 3. 重定向检测
         if '>' in input_str or '>>' in input_str or '<' in input_str:
             threats.append({
                 'signature': 'CMD_REDIRECTION',
@@ -762,10 +658,8 @@ class ThreatDetector:
         return threats
     
     def detect_path_traversal(self, input_str: str, sensitivity: int = 5) -> List[Dict]:
-        """路径遍历检测"""
         threats = []
         
-        # 1. 目录遍历模式
         if '..' in input_str or '../' in input_str or '..\\' in input_str:
             threats.append({
                 'signature': 'PATH_TRAVERSAL_DOTS',
@@ -775,7 +669,6 @@ class ThreatDetector:
                 'detail': '检测到目录遍历序列(..)'
             })
         
-        # 2. 敏感文件检测
         sensitive_files = ['/etc/passwd', '/etc/shadow', '/etc/hosts',
                           'boot.ini', 'win.ini', '.htpasswd', '.htaccess',
                           'web.config', 'wp-config.php']
@@ -790,7 +683,6 @@ class ThreatDetector:
                     'detail': f'检测到敏感文件引用: {file}'
                 })
         
-        # 3. 绝对路径检测
         if input_str.startswith('/') or ':/' in input_str or ':\\\\' in input_str:
             threats.append({
                 'signature': 'PATH_ABSOLUTE',
@@ -803,10 +695,8 @@ class ThreatDetector:
         return threats
     
     def detect_file_inclusion(self, input_str: str, sensitivity: int = 5) -> List[Dict]:
-        """文件包含检测"""
         threats = []
         
-        # 1. 包含函数检测
         include_funcs = ['include', 'require', 'include_once', 'require_once',
                         'fopen', 'file_get_contents', 'readfile']
         
@@ -820,7 +710,6 @@ class ThreatDetector:
                     'detail': f'检测到文件包含函数: {func}'
                 })
         
-        # 2. 协议包装器检测
         wrappers = ['php://', 'file://', 'data://', 'zip://', 'phar://',
                    'expect://', 'input://', 'glob://']
         
@@ -837,10 +726,8 @@ class ThreatDetector:
         return threats
     
     def detect_xxe(self, input_str: str, sensitivity: int = 5) -> List[Dict]:
-        """XXE检测"""
         threats = []
         
-        # 1. XML实体检测
         if '<!ENTITY' in input_str or '<!DOCTYPE' in input_str:
             threats.append({
                 'signature': 'XXE_ENTITY',
@@ -850,7 +737,6 @@ class ThreatDetector:
                 'detail': '检测到XML实体定义'
             })
         
-        # 2. 外部实体检测
         if 'SYSTEM' in input_str or 'PUBLIC' in input_str:
             threats.append({
                 'signature': 'XXE_EXTERNAL',
@@ -863,10 +749,8 @@ class ThreatDetector:
         return threats
     
     def detect_ssrf(self, input_str: str, sensitivity: int = 5) -> List[Dict]:
-        """SSRF检测"""
         threats = []
         
-        # 1. 内部IP检测
         internal_ips = ['127.', '10.', '172.16.', '172.17.', '172.18.', '172.19.',
                         '172.20.', '172.21.', '172.22.', '172.23.', '172.24.',
                         '172.25.', '172.26.', '172.27.', '172.28.', '172.29.',
@@ -882,7 +766,6 @@ class ThreatDetector:
                     'detail': f'检测到内部IP地址: {ip_prefix}'
                 })
         
-        # 2. 本地主机检测
         if 'localhost' in input_str.lower() or '0.0.0.0' in input_str or '[::]' in input_str:
             threats.append({
                 'signature': 'SSRF_LOCALHOST',
@@ -892,7 +775,6 @@ class ThreatDetector:
                 'detail': '检测到本地主机引用'
             })
         
-        # 3. 特殊协议检测
         special_protocols = ['file://', 'gopher://', 'dict://', 'ftp://']
         
         for protocol in special_protocols:
@@ -908,10 +790,8 @@ class ThreatDetector:
         return threats
     
     def detect_deserialization(self, input_str: str, sensitivity: int = 5) -> List[Dict]:
-        """反序列化攻击检测"""
         threats = []
         
-        # 1. PHP序列化
         if re.search(r'(O:|C:|a:|s:|i:|d:|b:)[0-9]+:', input_str):
             threats.append({
                 'signature': 'DESERIALIZE_PHP',
@@ -921,7 +801,6 @@ class ThreatDetector:
                 'detail': '检测到PHP序列化数据'
             })
         
-        # 2. Java序列化
         if re.search(r'(rO0|ac ed|fe ff|ff fe)', input_str, re.IGNORECASE):
             threats.append({
                 'signature': 'DESERIALIZE_JAVA',
@@ -931,8 +810,7 @@ class ThreatDetector:
                 'detail': '检测到Java序列化数据'
             })
         
-        # 3. Python pickle
-        if re.search(r'(c__builtin__\n|S\'|dp\d)', input_str):
+        if re.search(r'(c__builtin__\n|S'|dp\d)', input_str):
             threats.append({
                 'signature': 'DESERIALIZE_PYTHON',
                 'category': 'deserialization',
@@ -944,7 +822,6 @@ class ThreatDetector:
         return threats
     
     def detect_by_signature(self, input_str: str) -> List[Dict]:
-        """基于签名的威胁检测"""
         threats = []
         
         for sig_id, signature in self.signatures.items():
@@ -963,26 +840,20 @@ class ThreatDetector:
         return threats
     
     def ml_detect(self, input_str: str) -> float:
-        """机器学习检测（简化版）"""
         if not self.config.enable_ml_detection or not self.ml_model:
             return 0.0
         
-        # 在实际部署中，这里应该调用ML模型
-        # 这里使用启发式规则作为示例
         score = 0.0
         
-        # 基于长度的异常检测
         if len(input_str) > 1000:
             score += 0.2
         
-        # 特殊字符比例
         special_chars = sum(1 for c in input_str if not c.isalnum() and not c.isspace())
         if len(input_str) > 0:
             special_ratio = special_chars / len(input_str)
             if special_ratio > 0.5:
                 score += 0.3
         
-        # 编码检测
         encoded_patterns = ['%', '\\x', '\\u', '&']
         for pattern in encoded_patterns:
             if pattern in input_str:
@@ -991,7 +862,6 @@ class ThreatDetector:
         return min(score, 1.0)
     
     def behavior_analysis(self, ip: str, request_data: Dict) -> float:
-        """行为分析"""
         if not self.config.enable_behavior_analysis:
             return 0.0
         
@@ -1006,28 +876,22 @@ class ThreatDetector:
         profile = self.behavior_profiles[ip]
         profile['request_count'] += 1
         
-        # 检测异常行为
         anomaly_score = 0.0
         
-        # 高频请求
-        if profile['request_count'] > 100:  # 短时间内大量请求
+        if profile['request_count'] > 100:
             anomaly_score += 0.3
         
-        # 多种请求类型
         if len(profile['request_types']) > 10:
             anomaly_score += 0.2
         
         return min(anomaly_score, 1.0)
     
     def detect_all(self, input_str: str, ip: str = "", request_data: Dict = None) -> List[Dict]:
-        """综合威胁检测"""
         all_threats = []
         
-        # 1. 基于签名的检测
         sig_threats = self.detect_by_signature(input_str)
         all_threats.extend(sig_threats)
         
-        # 2. 深度检测
         sensitivity = self.config.detection_sensitivity
         
         detection_methods = [
@@ -1046,7 +910,6 @@ class ThreatDetector:
                 threats = method(input_str, self.config.detection_sensitivity.get(category, 3))
                 all_threats.extend(threats)
         
-        # 3. 机器学习检测
         ml_score = self.ml_detect(input_str)
         if ml_score > 0.5:
             all_threats.append({
@@ -1058,7 +921,6 @@ class ThreatDetector:
                 'confidence': ml_score
             })
         
-        # 4. 行为分析
         if ip and request_data:
             behavior_score = self.behavior_analysis(ip, request_data)
             if behavior_score > 0.6:
@@ -1071,7 +933,6 @@ class ThreatDetector:
                     'confidence': behavior_score
                 })
         
-        # 去重
         seen = set()
         unique_threats = []
         for threat in all_threats:
@@ -1082,48 +943,187 @@ class ThreatDetector:
         
         return unique_threats
 
-# ========== 部署系统 ==========
-class DeploymentManager:
-    """WAF部署管理器"""
+class EnterpriseWAF:
+    def __init__(self, config: Optional[WAFConfig] = None):
+        self.config = config or WAFConfig()
+        self.logger = WAFLogger(self.config)
+        self.ip_manager = IPManager(self.config)
+        self.detector = ThreatDetector(self.config)
+        
+        self.request_counts = defaultdict(list)
+        self.lock = threading.RLock()
+        
+        self.stats = {
+            'start_time': datetime.now(),
+            'total_requests': 0,
+            'blocked_requests': 0,
+            'threats_detected': defaultdict(int),
+            'false_positives': 0
+        }
+        
+        self.logger.logger.info(f"EnterpriseWAF v{self.config.waf_version} 初始化完成")
     
+    def check_rate_limit(self, ip: str) -> bool:
+        if not self.config.rate_limit_enabled:
+            return True
+        
+        now = time.time()
+        
+        with self.lock:
+            self.request_counts[ip] = [
+                timestamp for timestamp in self.request_counts[ip]
+                if now - timestamp < 60
+            ]
+            
+            if len(self.request_counts[ip]) >= self.config.max_requests_per_minute:
+                return False
+            
+            self.request_counts[ip].append(now)
+        
+        return True
+    
+    def analyze_request(self, request_data: Dict) -> Dict:
+        ip = request_data.get('ip', '')
+        method = request_data.get('method', '')
+        url = request_data.get('url', '')
+        headers = request_data.get('headers', {})
+        params = request_data.get('params', {})
+        body = request_data.get('body', '')
+        cookies = request_data.get('cookies', {})
+        
+        all_threats = []
+        
+        if self.ip_manager.is_ip_banned(ip):
+            return {
+                'block': True,
+                'reason': 'IP已被封禁',
+                'threats': [],
+                'threat_score': 1.0
+            }
+        
+        if not self.check_rate_limit(ip):
+            return {
+                'block': True,
+                'reason': '速率限制',
+                'threats': [],
+                'threat_score': 0.0
+            }
+        
+        inputs_to_check = []
+        
+        inputs_to_check.append(('url', url))
+        
+        for key, value in params.items():
+            if isinstance(value, str):
+                inputs_to_check.append((f'param_{key}', value))
+        
+        for key, value in headers.items():
+            if isinstance(value, str):
+                inputs_to_check.append((f'header_{key}', value))
+        
+        for key, value in cookies.items():
+            if isinstance(value, str):
+                inputs_to_check.append((f'cookie_{key}', value))
+        
+        if body and isinstance(body, str):
+            inputs_to_check.append(('body', body))
+        
+        for input_name, input_value in inputs_to_check:
+            threats = self.detector.detect_all(input_value, ip, request_data)
+            for threat in threats:
+                threat.update({
+                    'input_source': input_name,
+                    'ip': ip,
+                    'url': url,
+                    'method': method
+                })
+                all_threats.append(threat)
+        
+        threat_score = 0.0
+        if all_threats:
+            max_level = max(threat.get('level', ThreatLevel.LOW) for threat in all_threats)
+            threat_score = max_level.value / ThreatLevel.EMERGENCY.value
+        
+        should_block = False
+        block_reason = ""
+        
+        if threat_score >= self.config.threat_score_threshold:
+            should_block = True
+            block_reason = f"威胁评分过高: {threat_score:.2f}"
+        elif any(threat.get('level', ThreatLevel.LOW) >= ThreatLevel.HIGH for threat in all_threats):
+            should_block = True
+            block_reason = "检测到高危威胁"
+        elif len(all_threats) >= 3:
+            should_block = True
+            block_reason = f"检测到多个威胁: {len(all_threats)}个"
+        
+        if all_threats:
+            max_threat_level = max(threat.get('level', ThreatLevel.LOW) for threat in all_threats)
+            self.ip_manager.record_suspicious_activity(ip, max_threat_level)
+        
+        if should_block and self.config.auto_ban_enabled:
+            if threat_score >= 0.9:
+                ban_duration = self.config.ban_duration.get(ThreatLevel.CRITICAL, 86400)
+                self.ip_manager.ban_ip(ip, f"高危攻击: {block_reason}", ThreatLevel.CRITICAL, ban_duration)
+                self.logger.log_ip_block(ip, block_reason, ban_duration, ThreatLevel.CRITICAL)
+            elif threat_score >= 0.7:
+                ban_duration = self.config.ban_duration.get(ThreatLevel.HIGH, 7200)
+                self.ip_manager.ban_ip(ip, f"严重攻击: {block_reason}", ThreatLevel.HIGH, ban_duration)
+                self.logger.log_ip_block(ip, block_reason, ban_duration, ThreatLevel.HIGH)
+        
+        for threat in all_threats:
+            self.logger.log_threat(threat)
+            category = threat.get('category', 'unknown')
+            self.stats['threats_detected'][category] += 1
+        
+        self.stats['total_requests'] += 1
+        if should_block:
+            self.stats['blocked_requests'] += 1
+        
+        return {
+            'block': should_block,
+            'reason': block_reason,
+            'threats': all_threats,
+            'threat_score': threat_score
+        }
+    
+    def get_stats(self) -> Dict:
+        stats = self.stats.copy()
+        stats.update(self.logger.get_stats())
+        stats['uptime'] = str(datetime.now() - stats['start_time'])
+        stats['banned_ips'] = len(self.ip_manager.banned_ips)
+        stats['whitelisted_ips'] = len(self.ip_manager.whitelist)
+        stats['suspicious_ips'] = len(self.ip_manager.suspicious_ips)
+        return stats
+
+class DeploymentManager:
     def __init__(self, config: WAFConfig):
         self.config = config
         self.install_dir = Path.cwd() / "waf_deployment"
         self.install_dir.mkdir(exist_ok=True)
-        
+    
     def generate_deployment_scripts(self):
-        """生成部署脚本"""
-        
-        # Docker部署文件
         dockerfile = """FROM python:3.9-slim
 
-# 安装系统依赖
 RUN apt-get update && apt-get install -y \
     gcc \
     g++ \
     && rm -rf /var/lib/apt/lists/*
 
-# 设置工作目录
 WORKDIR /app
 
-# 复制WAF文件
 COPY . /app
 
-# 安装Python依赖
 RUN pip install --no-cache-dir -r requirements.txt
 
-# 创建非root用户
 RUN useradd -m -u 1000 wafuser
 USER wafuser
 
-# 暴露端口
 EXPOSE 8080
 
-# 启动WAF
 CMD ["python", "waf_server.py"]
 """
         
-        # docker-compose.yml
         docker_compose = """version: '3.8'
 
 services:
@@ -1154,7 +1154,6 @@ networks:
     driver: bridge
 """
         
-        # systemd服务文件
         systemd_service = """[Unit]
 Description=Enterprise WAF Service
 After=network.target
@@ -1174,13 +1173,10 @@ SyslogIdentifier=enterprise-waf
 WantedBy=multi-user.target
 """
         
-        # Nginx配置
-        nginx_config = """# Enterprise WAF - Nginx Configuration
-server {
+        nginx_config = """server {
     listen 80;
     server_name _;
     
-    # WAF监听端口
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
@@ -1188,7 +1184,6 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         
-        # 超时设置
         proxy_connect_timeout 60s;
         proxy_send_timeout 60s;
         proxy_read_timeout 60s;
@@ -1196,7 +1191,6 @@ server {
 }
 """
         
-        # 保存文件
         scripts = {
             "Dockerfile": dockerfile,
             "docker-compose.yml": docker_compose,
@@ -1210,9 +1204,7 @@ server {
             print(f"✓ 已生成: {filepath}")
     
     def deploy_as_service(self):
-        """部署为系统服务"""
         if platform.system() == "Linux":
-            # 检查systemd
             if Path("/usr/lib/systemd/system").exists():
                 service_file = Path("/etc/systemd/system/enterprise-waf.service")
                 service_content = f"""[Unit]
@@ -1249,7 +1241,6 @@ WantedBy=multi-user.target
             print("⚠  当前系统不支持服务部署")
     
     def deploy_as_reverse_proxy(self, backend_url: str = "http://localhost:8000"):
-        """部署为反向代理"""
         config_file = self.install_dir / "reverse_proxy_config.yaml"
         config = {
             "mode": "reverse_proxy",
@@ -1263,7 +1254,6 @@ WantedBy=multi-user.target
             }
         }
         
-        import yaml
         with open(config_file, "w") as f:
             yaml.dump(config, f)
         
@@ -1272,7 +1262,6 @@ WantedBy=multi-user.target
         print(f"  后端服务: {backend_url}")
     
     def generate_requirements(self):
-        """生成requirements.txt"""
         requirements = """aiohttp>=3.8.0
 aiohttp[speedups]
 pyyaml>=6.0
@@ -1285,482 +1274,242 @@ python-json-logger>=2.0.0
         req_file = self.install_dir / "requirements.txt"
         req_file.write_text(requirements)
         print(f"✓ 依赖文件已生成: {req_file}")
+
+class WAFServer:
+    def __init__(self, waf: EnterpriseWAF, host: str = "0.0.0.0", port: int = 8080):
+        self.waf = waf
+        self.host = host
+        self.port = port
+        self.server = None
+        self.running = False
     
-    def create_install_script(self):
-        """创建安装脚本"""
-        if platform.system() == "Linux":
-            script = """#!/bin/bash
-
-# Enterprise WAF 安装脚本
-set -e
-
-echo "开始安装 Enterprise WAF..."
-
-# 检查Python版本
-if ! command -v python3 &> /dev/null; then
-    echo "错误: 未找到Python3"
-    exit 1
-fi
-
-PYTHON_VERSION=$(python3 --version | cut -d' ' -f2)
-echo "Python版本: $PYTHON_VERSION"
-
-# 创建安装目录
-INSTALL_DIR="/opt/enterprise-waf"
-echo "安装目录: $INSTALL_DIR"
-
-if [ -d "$INSTALL_DIR" ]; then
-    echo "警告: 目录已存在，将备份旧版本"
-    BACKUP_DIR="${INSTALL_DIR}_backup_$(date +%Y%m%d_%H%M%S)"
-    mv "$INSTALL_DIR" "$BACKUP_DIR"
-fi
-
-mkdir -p "$INSTALL_DIR"
-cd "$INSTALL_DIR"
-
-# 复制文件
-echo "复制文件..."
-# 这里应该复制所有WAF文件到安装目录
-# cp -r /path/to/waf/* "$INSTALL_DIR/"
-
-# 安装依赖
-echo "安装Python依赖..."
-pip3 install -r requirements.txt
-
-# 创建配置
-echo "创建配置文件..."
-cat > config.yaml << 'EOF'
-# Enterprise WAF 配置
-waf_mode: "reverse_proxy"
-server_host: "0.0.0.0"
-server_port: 8080
-backend_host: "localhost"
-backend_port: 8000
-
-# 安全设置
-auto_ban_enabled: true
-ban_duration: 3600
-max_requests_per_minute: 300
-
-# 日志设置
-enable_detailed_logging: true
-log_file: "/var/log/enterprise-waf.log"
-EOF
-
-# 创建用户和组
-echo "创建系统用户..."
-if ! id "wafuser" &>/dev/null; then
-    useradd -r -s /bin/false wafuser
-fi
-
-# 设置权限
-chown -R wafuser:wafuser "$INSTALL_DIR"
-chmod 750 "$INSTALL_DIR"
-
-# 创建日志目录
-mkdir -p /var/log/enterprise-waf
-chown wafuser:wafuser /var/log/enterprise-waf
-
-echo "安装完成！"
-echo ""
-echo "启动命令:"
-echo "  cd $INSTALL_DIR && python3 waf_server.py"
-echo ""
-echo "或作为服务启动:"
-echo "  systemctl start enterprise-waf"
-"""
+    def start(self):
+        class WAFHandler(BaseHTTPRequestHandler):
+            waf_instance = self.waf
             
-            install_script = self.install_dir / "install.sh"
-            install_script.write_text(script)
-            install_script.chmod(0o755)
-            print(f"✓ 安装脚本已生成: {install_script}")
-        
-        elif platform.system() == "Windows":
-            script = """@echo off
-REM Enterprise WAF Windows 安装脚本
-
-echo 开始安装 Enterprise WAF...
-
-REM 检查Python
-python --version >nul 2>&1
-if errorlevel 1 (
-    echo 错误: 未找到Python
-    pause
-    exit /b 1
-)
-
-REM 创建安装目录
-set INSTALL_DIR=C:\\EnterpriseWAF
-echo 安装目录: %INSTALL_DIR%
-
-if exist "%INSTALL_DIR%" (
-    echo 警告: 目录已存在，将备份旧版本
-    set BACKUP_DIR=%INSTALL_DIR%_backup_%DATE:~0,4%%DATE:~5,2%%DATE:~8,2%_%TIME:~0,2%%TIME:~3,2%
-    ren "%INSTALL_DIR%" "%BACKUP_DIR%"
-)
-
-mkdir "%INSTALL_DIR%"
-cd /d "%INSTALL_DIR%"
-
-REM 复制文件
-echo 复制文件...
-REM xcopy /E /I "C:\\path\\to\\waf\\*" "%INSTALL_DIR%\\"
-
-REM 安装依赖
-echo 安装Python依赖...
-pip install -r requirements.txt
-
-REM 创建配置文件
-echo 创建配置文件...
-echo # Enterprise WAF 配置 > config.yaml
-echo waf_mode: "reverse_proxy" >> config.yaml
-echo server_host: "0.0.0.0" >> config.yaml
-echo server_port: 8080 >> config.yaml
-echo backend_host: "localhost" >> config.yaml
-echo backend_port: 8000 >> config.yaml
-echo. >> config.yaml
-echo # 安全设置 >> config.yaml
-echo auto_ban_enabled: true >> config.yaml
-echo ban_duration: 3600 >> config.yaml
-echo max_requests_per_minute: 300 >> config.yaml
-
-REM 创建启动脚本
-echo 创建启动脚本...
-echo @echo off > start_waf.bat
-echo echo 启动 Enterprise WAF... >> start_waf.bat
-echo python waf_server.py >> start_waf.bat
-echo pause >> start_waf.bat
-
-echo 安装完成！
-echo.
-echo 启动WAF:
-echo  双击 start_waf.bat
-echo 或
-echo  打开cmd并运行:
-echo  cd /d %INSTALL_DIR%
-echo  python waf_server.py
-pause
-"""
+            def do_GET(self):
+                self._handle_request('GET')
             
-            install_script = self.install_dir / "install.bat"
-            install_script.write_text(script)
-            print(f"✓ Windows安装脚本已生成: {install_script}")
-
-# ========== 主WAF类 ==========
-class EnterpriseWAF:
-    """企业级WAF主类"""
-    
-    def __init__(self, config: Optional[WAFConfig] = None):
-        self.config = config or WAFConfig()
-        self.logger = WAFLogger(self.config)
-        self.ip_manager = IPManager(self.config)
-        self.detector = ThreatDetector(self.config)
-        self.deployment = DeploymentManager(self.config)
-        
-        # 速率限制
-        self.request_counts = defaultdict(list)
-        self.lock = threading.RLock()
-        
-        # 统计
-        self.stats = {
-            'start_time': datetime.now(),
-            'total_requests': 0,
-            'blocked_requests': 0,
-            'threats_detected': defaultdict(int),
-            'false_positives': 0
-        }
-        
-        self.logger.logger.info(f"EnterpriseWAF v{self.config.waf_version} 初始化完成")
-    
-    def check_rate_limit(self, ip: str) -> bool:
-        """检查速率限制"""
-        if not self.config.rate_limit_enabled:
-            return True
-        
-        now = time.time()
-        
-        with self.lock:
-            # 清理旧记录
-            self.request_counts[ip] = [
-                timestamp for timestamp in self.request_counts[ip]
-                if now - timestamp < 60  # 只保留最近60秒
-            ]
+            def do_POST(self):
+                self._handle_request('POST')
             
-            # 检查分钟级限制
-            if len(self.request_counts[ip]) >= self.config.max_requests_per_minute:
-                return False
+            def do_PUT(self):
+                self._handle_request('PUT')
             
-            # 添加新请求
-            self.request_counts[ip].append(now)
-        
-        return True
-    
-    def analyze_request(self, request_data: Dict) -> Dict:
-        """分析HTTP请求"""
-        ip = request_data.get('ip', '')
-        method = request_data.get('method', '')
-        url = request_data.get('url', '')
-        headers = request_data.get('headers', {})
-        params = request_data.get('params', {})
-        body = request_data.get('body', '')
-        cookies = request_data.get('cookies', {})
-        
-        all_threats = []
-        
-        # 检查IP是否被封禁
-        if self.ip_manager.is_ip_banned(ip):
-            return {
-                'block': True,
-                'reason': 'IP已被封禁',
-                'threats': [],
-                'threat_score': 1.0
-            }
-        
-        # 检查速率限制
-        if not self.check_rate_limit(ip):
-            return {
-                'block': True,
-                'reason': '速率限制',
-                'threats': [],
-                'threat_score': 0.0
-            }
-        
-        # 检查所有输入
-        inputs_to_check = []
-        
-        # URL
-        inputs_to_check.append(('url', url))
-        
-        # 查询参数
-        for key, value in params.items():
-            if isinstance(value, str):
-                inputs_to_check.append((f'param_{key}', value))
-        
-        # 请求头
-        for key, value in headers.items():
-            if isinstance(value, str):
-                inputs_to_check.append((f'header_{key}', value))
-        
-        # Cookie
-        for key, value in cookies.items():
-            if isinstance(value, str):
-                inputs_to_check.append((f'cookie_{key}', value))
-        
-        # 请求体
-        if body and isinstance(body, str):
-            inputs_to_check.append(('body', body))
-        
-        # 检测威胁
-        for input_name, input_value in inputs_to_check:
-            threats = self.detector.detect_all(input_value, ip, request_data)
-            for threat in threats:
-                threat.update({
-                    'input_source': input_name,
+            def do_DELETE(self):
+                self._handle_request('DELETE')
+            
+            def do_HEAD(self):
+                self._handle_request('HEAD')
+            
+            def do_OPTIONS(self):
+                self._handle_request('OPTIONS')
+            
+            def _parse_cookies(self):
+                cookies = {}
+                if 'Cookie' in self.headers:
+                    cookie_str = self.headers['Cookie']
+                    for cookie in cookie_str.split(';'):
+                        parts = cookie.strip().split('=', 1)
+                        if len(parts) == 2:
+                            cookies[parts[0]] = parts[1]
+                return cookies
+            
+            def _handle_request(self, method):
+                start_time = time.time()
+                
+                if 'X-Forwarded-For' in self.headers:
+                    ip = self.headers['X-Forwarded-For'].split(',')[0].strip()
+                elif 'X-Real-IP' in self.headers:
+                    ip = self.headers['X-Real-IP']
+                else:
+                    ip = self.client_address[0]
+                
+                url = self.path
+                parsed_url = urllib.parse.urlparse(url)
+                query_params = urllib.parse.parse_qs(parsed_url.query)
+                
+                content_length = int(self.headers.get('Content-Length', 0))
+                body = self.rfile.read(content_length) if content_length > 0 else b''
+                
+                request_data = {
                     'ip': ip,
+                    'method': method,
                     'url': url,
-                    'method': method
-                })
-                all_threats.append(threat)
+                    'headers': dict(self.headers),
+                    'params': query_params,
+                    'body': body.decode('utf-8', errors='ignore') if body else '',
+                    'cookies': self._parse_cookies(),
+                    'timestamp': datetime.now().isoformat()
+                }
+                
+                result = self.waf_instance.analyze_request(request_data)
+                
+                response_time = time.time() - start_time
+                
+                if result['block']:
+                    self.send_response(403)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    
+                    response_data = {
+                        'blocked': True,
+                        'reason': result['reason'],
+                        'threats': result['threats'],
+                        'threat_score': result['threat_score'],
+                        'timestamp': datetime.now().isoformat()
+                    }
+                    
+                    self.wfile.write(json.dumps(response_data, ensure_ascii=False, indent=2).encode('utf-8'))
+                    
+                    self.waf_instance.logger.log_request(
+                        ip, method, url, 403,
+                        self.headers.get('User-Agent', ''),
+                        response_time
+                    )
+                else:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.end_headers()
+                    
+                    response_data = {
+                        'allowed': True,
+                        'message': 'Request passed WAF inspection',
+                        'threats': result['threats'],
+                        'threat_score': result['threat_score'],
+                        'timestamp': datetime.now().isoformat()
+                    }
+                    
+                    self.wfile.write(json.dumps(response_data, ensure_ascii=False, indent=2).encode('utf-8'))
+                    
+                    self.waf_instance.logger.log_request(
+                        ip, method, url, 200,
+                        self.headers.get('User-Agent', ''),
+                        response_time
+                    )
+            
+            def log_message(self, format, *args):
+                pass
         
-        # 计算威胁评分
-        threat_score = 0.0
-        if all_threats:
-            max_level = max(threat.get('level', ThreatLevel.LOW) for threat in all_threats)
-            threat_score = max_level.value / ThreatLevel.EMERGENCY.value
+        class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
+            pass
         
-        # 决定是否拦截
-        should_block = False
-        block_reason = ""
+        self.server = ThreadedHTTPServer((self.host, self.port), WAFHandler)
+        self.running = True
         
-        if threat_score >= self.config.threat_score_threshold:
-            should_block = True
-            block_reason = f"威胁评分过高: {threat_score:.2f}"
-        elif any(threat.get('level', ThreatLevel.LOW) >= ThreatLevel.HIGH for threat in all_threats):
-            should_block = True
-            block_reason = "检测到高危威胁"
-        elif len(all_threats) >= 3:  # 多个中危威胁
-            should_block = True
-            block_reason = f"检测到多个威胁: {len(all_threats)}个"
+        print(f"🚀 Enterprise WAF 服务器启动")
+        print(f"📡 监听地址: {self.host}:{self.port}")
+        print(f"🔒 模式: {self.waf.config.waf_mode}")
+        print(f"✅ 自动IP封禁: {'启用' if self.waf.config.auto_ban_enabled else '禁用'}")
+        print(f"📊 当前封禁IP数: {len(self.waf.ip_manager.banned_ips)}")
+        print("=" * 50)
         
-        # 记录可疑活动
-        if all_threats:
-            max_threat_level = max(threat.get('level', ThreatLevel.LOW) for threat in all_threats)
-            self.ip_manager.record_suspicious_activity(ip, max_threat_level)
-        
-        # 自动封禁IP
-        if should_block and self.config.auto_ban_enabled:
-            if threat_score >= 0.9:  # 极高威胁评分
-                ban_duration = self.config.ban_duration.get(ThreatLevel.CRITICAL, 86400)
-                self.ip_manager.ban_ip(ip, f"高危攻击: {block_reason}", ThreatLevel.CRITICAL, ban_duration)
-                self.logger.log_ip_block(ip, block_reason, ban_duration, ThreatLevel.CRITICAL)
-            elif threat_score >= 0.7:  # 高威胁评分
-                ban_duration = self.config.ban_duration.get(ThreatLevel.HIGH, 7200)
-                self.ip_manager.ban_ip(ip, f"严重攻击: {block_reason}", ThreatLevel.HIGH, ban_duration)
-                self.logger.log_ip_block(ip, block_reason, ban_duration, ThreatLevel.HIGH)
-        
-        # 记录威胁
-        for threat in all_threats:
-            self.logger.log_threat(threat)
-            category = threat.get('category', 'unknown')
-            self.stats['threats_detected'][category] += 1
-        
-        # 更新统计
-        self.stats['total_requests'] += 1
-        if should_block:
-            self.stats['blocked_requests'] += 1
-        
-        return {
-            'block': should_block,
-            'reason': block_reason,
-            'threats': all_threats,
-            'threat_score': threat_score
-        }
+        try:
+            self.server.serve_forever()
+        except KeyboardInterrupt:
+            print("\n🛑 收到停止信号，正在关闭服务器...")
+            self.stop()
     
-    def deploy(self, mode: str = "standalone", **kwargs):
-        """部署WAF"""
-        print("=" * 60)
-        print("Enterprise WAF 部署工具")
-        print("=" * 60)
+    def stop(self):
+        if self.server and self.running:
+            self.server.shutdown()
+            self.running = False
+            print("✅ 服务器已停止")
+
+def main():
+    print("=" * 60)
+    print("        WAF系统")
+    print("=" * 60)
+    print()
+    
+    if len(sys.argv) > 1:
+        command = sys.argv[1]
         
-        if mode == "standalone":
-            print("模式: 独立部署")
-            self.deployment.generate_deployment_scripts()
-            self.deployment.generate_requirements()
-            print("✓ 部署文件已生成")
-            print(f"📁 目录: {self.deployment.install_dir}")
+        if command == "deploy":
+            config = WAFConfig()
+            waf = EnterpriseWAF(config)
+            deployment = DeploymentManager(config)
+            
+            if len(sys.argv) > 2:
+                mode = sys.argv[2]
+                if mode == "docker":
+                    deployment.generate_deployment_scripts()
+                    deployment.generate_requirements()
+                    print("✅ Docker部署文件已生成")
+                    print("  运行: docker-compose up -d")
+                elif mode == "service":
+                    deployment.deploy_as_service()
+                elif mode == "reverse_proxy":
+                    backend = sys.argv[3] if len(sys.argv) > 3 else "http://localhost:8000"
+                    deployment.deploy_as_reverse_proxy(backend)
+                elif mode == "all":
+                    deployment.generate_deployment_scripts()
+                    deployment.generate_requirements()
+                    print("✅ 所有部署文件已生成")
+                else:
+                    print(f"❌ 未知部署模式: {mode}")
+            else:
+                deployment.generate_deployment_scripts()
+                deployment.generate_requirements()
+                print("✅ 基础部署文件已生成")
+                print()
+                print("使用说明:")
+                print("  python waf_server.py deploy docker      # 生成Docker部署文件")
+                print("  python waf_server.py deploy service     # 部署为系统服务")
+                print("  python waf_server.py deploy all         # 生成所有部署文件")
+        
+        elif command == "start":
+            config = WAFConfig()
+            waf = EnterpriseWAF(config)
+            server = WAFServer(waf, config.server_host, config.server_port)
+            server.start()
+        
+        elif command == "status":
+            config = WAFConfig()
+            waf = EnterpriseWAF(config)
+            stats = waf.get_stats()
+            
+            print("📊 WAF 状态报告")
+            print("=" * 40)
+            print(f"运行时间: {stats['uptime']}")
+            print(f"总请求数: {stats['total_requests']}")
+            print(f"拦截请求: {stats['blocked_requests']}")
+            print(f"封禁IP数: {stats['ips_blocked']}")
             print()
-            print("下一步:")
-            print("1. 安装依赖: pip install -r requirements.txt")
-            print("2. 启动WAF: python waf_server.py")
-            print("3. 配置后端服务")
+            print("威胁检测统计:")
+            for category, count in stats['threats_detected'].items():
+                print(f"  {category}: {count}")
         
-        elif mode == "reverse_proxy":
-            backend_url = kwargs.get('backend_url', 'http://localhost:8000')
-            print(f"模式: 反向代理 (后端: {backend_url})")
-            self.deployment.deploy_as_reverse_proxy(backend_url)
-            self.deployment.generate_deployment_scripts()
-            self.deployment.generate_requirements()
-            print("✓ 反向代理配置已生成")
-            print()
-            print("启动命令:")
-            print(f"  python waf_server.py --mode reverse_proxy --backend {backend_url}")
-        
-        elif mode == "docker":
-            print("模式: Docker部署")
-            self.deployment.generate_deployment_scripts()
-            self.deployment.generate_requirements()
-            print("✓ Docker配置已生成")
-            print()
-            print("启动命令:")
-            print("  docker-compose up -d")
-            print("  # 或")
-            print("  docker build -t enterprise-waf .")
-            print("  docker run -p 8080:8080 enterprise-waf")
-        
-        elif mode == "service":
-            print("模式: 系统服务")
-            self.deployment.deploy_as_service()
-        
-        elif mode == "all":
-            print("模式: 完整部署")
-            self.deployment.generate_deployment_scripts()
-            self.deployment.generate_requirements()
-            self.deployment.create_install_script()
-            print("✓ 所有部署文件已生成")
-            print()
-            print("请查看 waf_deployment/ 目录:")
-            print("  - Dockerfile: Docker镜像构建文件")
-            print("  - docker-compose.yml: Docker Compose配置")
-            print("  - install.sh: Linux安装脚本")
-            print("  - install.bat: Windows安装脚本")
-            print("  - requirements.txt: Python依赖")
+        elif command == "unblock":
+            if len(sys.argv) > 2:
+                ip = sys.argv[2]
+                config = WAFConfig()
+                waf = EnterpriseWAF(config)
+                
+                if ip in waf.ip_manager.banned_ips:
+                    del waf.ip_manager.banned_ips[ip]
+                    waf.ip_manager._save_data()
+                    print(f"✅ IP {ip} 已解封")
+                else:
+                    print(f"ℹ️  IP {ip} 未在封禁列表中")
+            else:
+                print("❌ 请提供要解封的IP地址")
+                print("   用法: python waf_server.py unblock <IP地址>")
         
         else:
-            print(f"❌ 未知部署模式: {mode}")
-            return
-        
-        print()
-        print("✅ 部署完成!")
-        print("=" * 60)
-    
-    def get_stats(self) -> Dict:
-        """获取统计信息"""
-        stats = self.stats.copy()
-        stats.update(self.logger.get_stats())
-        stats['uptime'] = str(datetime.now() - stats['start_time'])
-        stats['banned_ips'] = len(self.ip_manager.banned_ips)
-        stats['whitelisted_ips'] = len(self.ip_manager.whitelist)
-        stats['suspicious_ips'] = len(self.ip_manager.suspicious_ips)
-        return stats
+            print(f"❌ 未知命令: {command}")
+            print()
+            print("可用命令:")
+            print("  start          启动WAF服务器")
+            print("  deploy <mode>  部署WAF (docker/service/reverse_proxy/all)")
+            print("  status         查看WAF状态")
+            print("  unblock <ip>   解封指定IP")
+    else:
+        print("🚀 启动WAF服务器...")
+        config = WAFConfig()
+        waf = EnterpriseWAF(config)
+        server = WAFServer(waf, config.server_host, config.server_port)
+        server.start()
 
-# ========== HTTP服务器 ==========
-class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
-    """多线程HTTP服务器"""
-    pass
-
-class WAFRequestHandler(BaseHTTPRequestHandler):
-    """WAF HTTP请求处理器"""
-    
-    def __init__(self, *args, waf_instance=None, **kwargs):
-        self.waf = waf_instance
-        super().__init__(*args, **kwargs)
-    
-    def do_GET(self):
-        """处理GET请求"""
-        self._handle_request('GET')
-    
-    def do_POST(self):
-        """处理POST请求"""
-        self._handle_request('POST')
-    
-    def do_PUT(self):
-        """处理PUT请求"""
-        self._handle_request('PUT')
-    
-    def do_DELETE(self):
-        """处理DELETE请求"""
-        self._handle_request('DELETE')
-    
-    def do_HEAD(self):
-        """处理HEAD请求"""
-        self._handle_request('HEAD')
-    
-    def do_OPTIONS(self):
-        """处理OPTIONS请求"""
-        self._handle_request('OPTIONS')
-    
-    def _handle_request(self, method):
-        """处理HTTP请求"""
-        start_time = time.time()
-        
-        # 获取客户端IP
-        if 'X-Forwarded-For' in self.headers:
-            ip = self.headers['X-Forwarded-For'].split(',')[0].strip()
-        elif 'X-Real-IP' in self.headers:
-            ip = self.headers['X-Real-IP']
-        else:
-            ip = self.client_address[0]
-        
-        # 解析URL
-        url = self.path
-        parsed_url = urllib.parse.urlparse(url)
-        query_params = urllib.parse.parse_qs(parsed_url.query)
-        
-        # 读取请求体
-        content_length = int(self.headers.get('Content-Length', 0))
-        body = self.rfile.read(content_length) if content_length > 0 else b''
-        
-        # 构建请求数据
-        request_data = {
-            'ip': ip,
-            'method': method,
-            'url': url,
-            'headers': dict(self.headers),
-            'params': query_params,
-            'body': body.decode('utf-8', errors='ignore') if body else '',
-            'cookies': self._parse_cookies(),
-            'timestamp': datetime.now().isoformat()
-        }
-        
-        # 分析请求
-        result = self.waf.
+if __name__ == "__main__":
+    main()
